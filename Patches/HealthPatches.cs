@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using HarmonyLib;
 using Photon.Pun;
 using UnityEngine;
@@ -18,6 +19,35 @@ public static class HealthPatches
     private const float ResendInterval = 0.5f;
 
     private static readonly Dictionary<int, float> _lastSent = new();
+    private static readonly Dictionary<string, int> _playerMaxHealth = new(StringComparer.OrdinalIgnoreCase);
+    private static string? _parsedPlayerMaxHealth;
+
+    private static void RefreshPlayerMaxHealth()
+    {
+        string config = Plugin.PlayerMaxHealth.Value ?? "";
+        // Only reparse on changes so invalid entries do not warn on every update.
+        if (config == _parsedPlayerMaxHealth) return;
+
+        _playerMaxHealth.Clear();
+        foreach (string entry in config.Split(';'))
+        {
+            if (string.IsNullOrWhiteSpace(entry)) continue;
+
+            // Split at the last separator so player names can contain '='.
+            int separator = entry.LastIndexOf('=');
+            string name = separator < 0 ? "" : entry.Substring(0, separator).Trim();
+            if (name.Length == 0 || !int.TryParse(entry.Substring(separator + 1).Trim(),
+                    NumberStyles.Integer, CultureInfo.InvariantCulture, out int health))
+            {
+                Plugin.Logger.LogWarning($"Invalid PlayerMaxHealth entry: '{entry}'");
+                continue;
+            }
+
+            _playerMaxHealth[name] = Mathf.Clamp(health, 1, 100);
+        }
+
+        _parsedPlayerMaxHealth = config;
+    }
 
     [HarmonyPatch(typeof(PlayerHealth), "Update")]
     [HarmonyPostfix]
@@ -35,7 +65,14 @@ public static class HealthPatches
             if (avatar == null || avatar.deadSet || avatar.isDisabled) return;
             if (__instance.health <= 0) return;
 
-            int target = Plugin.MaxHealth.Value;
+            RefreshPlayerMaxHealth();
+            string name = (avatar.playerName ?? "").Trim();
+            if (!_playerMaxHealth.TryGetValue(name, out int target))
+            {
+                if (!Plugin.ApplyToUnlistedPlayers.Value) return;
+                target = Plugin.MaxHealth.Value;
+            }
+
             if (__instance.maxHealth == target && __instance.health <= target) return;
 
             int id = __instance.GetInstanceID();
